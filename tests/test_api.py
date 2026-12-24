@@ -516,6 +516,7 @@ class APITests(unittest.TestCase):
         page = self.client.get('/remote').text
         for mode in GUIDES:
             self.assertIn(f'data-value="{mode}"', page)
+        self.assertIn('data-action="duet_mode"', page)
 
     def test_search_pages(self):
         with patch.object(self.main.youtube, 'search', return_value=[]) as search:

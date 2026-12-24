@@ -5,10 +5,10 @@ import logging
 import time
 from pathlib import Path
 import soundfile as sf
-from . import align, guides, songbook, stems, youtube, lyrics
+from . import align, duet, guides, songbook, stems, youtube, lyrics
 
 log = logging.getLogger(__name__)
-TIMING_VERSION = 11  # bump when alignment changes, so cached timing is rebuilt
+TIMING_VERSION = 12  # bump when alignment or duet detection changes, so cached timing is rebuilt
 GUIDES_VERSION = 1  # bump when guide output changes: cached timing keeps, and only the guides are redone
 # (Korean romanization keeps a reading it already has, so changing it needs a TIMING_VERSION bump.)
 LYRICS_RECHECK = 7 * 86400  # a song LRCLIB had no lyrics for is looked up again after this long
@@ -95,6 +95,10 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
         log.exception("Forced alignment unavailable for %s", folder.name)
         aligned = False
     lyrics.time_units(lines, energy)
+    try:
+        duet.detect(lines, samples, rate)
+    except Exception:
+        log.exception("Duet detection unavailable for %s", folder.name)
     lines = add_guides(lines)
     save_timed(folder, key, aligned, lines)
     return lines
@@ -108,7 +112,7 @@ videos = {}
 def warm_models():
     """Both models take seconds to load; load them while the server starts, not when the first song is queued."""
     from . import separate as separation
-    for name, load in (("separation", separation.warm), ("alignment", align.warm)):
+    for name, load in (("separation", separation.warm), ("alignment", align.warm), ("duet", duet.warm)):
         try:
             load()
         except Exception:

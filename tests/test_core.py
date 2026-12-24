@@ -159,6 +159,24 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             await state.control({'action': 'lyric_mode', 'value': 'sideways'})
         self.assertEqual(state.snapshot()['lyric_mode'], 'two')
 
+    async def test_duet_mode_setting_persists(self):
+        state = State()
+        self.assertEqual(state.duet_mode, 'auto')
+        await state.control({'action': 'duet_mode', 'value': 'off'})
+        self.assertEqual(state.snapshot()['duet_mode'], 'off')
+        await state.control({'action': 'duet_mode', 'value': 'cycle'})
+        self.assertEqual(state.duet_mode, 'auto')
+        with self.assertRaises(ValueError):
+            await state.control({'action': 'duet_mode', 'value': 'rainbow'})
+        await state.control({'action': 'duet_mode', 'value': 'off'})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'queue.json'
+            state.path = path
+            state.save()
+            restored = State()
+            restored.restore(path)
+            self.assertEqual(restored.duet_mode, 'off')
+
     async def test_duplicates_rejected_until_song_leaves_stage(self):
         state = State()
         a = await state.add('abcdefghijk', 'A', 'First')
@@ -1245,3 +1263,78 @@ class MusicEndTest(unittest.TestCase):
             self.stem(folder, 5, 4)
             (Path(folder) / "vocals.opus").write_bytes(b"not audio")
             self.assertIsNone(stems.song_end(Path(folder)))
+
+
+class DuetDetectionTests(unittest.TestCase):
+    def _unit(self, text, start, end):
+        return {"t": start, "text": text, "units": [[text, start, end]]}
+
+    def test_lrc_voice_tags_normalize_or_strip_solo(self):
+        from unittest.mock import patch
+        from ktvibes import duet
+        lines = [
+            {**self._unit("Hello", 0.0, 2.0), "voice": "v1"},
+            {**self._unit("World", 2.0, 4.0), "voice": "v2"},
+            {**self._unit("Together", 4.0, 6.0), "voice": "v3"},
+        ]
+        with patch.object(duet, "_load", side_effect=AssertionError("should not load model")):
+            duet.detect(lines, __import__("numpy").zeros(16000, dtype="float32"), 16000)
+        self.assertEqual([line["voice"] for line in lines], ["v1", "v2", "both"])
+
+        solo = [{**self._unit(f"L{i}", i * 2.0, i * 2.0 + 1.5), "voice": "v1"} for i in range(4)]
+        with patch.object(duet, "_load", side_effect=AssertionError("should not load model")):
+            duet.detect(solo, __import__("numpy").zeros(16000, dtype="float32"), 16000)
+        self.assertTrue(all("voice" not in line for line in solo))
+
+    def test_assign_voices_separates_duet_smooths_outlier_and_marks_both(self):
+        import numpy as np
+        from ktvibes import duet
+        e_low = np.zeros(16, dtype=np.float32); e_low[0] = 1.0
+        e_high = np.zeros(16, dtype=np.float32); e_high[1] = 1.0
+        def mix(a, b):
+            v = a * e_low + b * e_high
+            return v / np.linalg.norm(v)
+
+        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(11)]
+        # 5 low (with index 1 tilted slightly high as a low-margin outlier sandwiched between confident low lines),
+        # 1 midpoint ("both"), 4 high, 1 short unvoiced line inheriting nearest singer (index 10).
+        features = [
+            {"index": 0, "t0": 0.0, "t1": 2.0, "dur": 2.0, "f0": 180.0, "rms_db": -20.0, "over": False, "embed": mix(1.0, 0.0)},
+            {"index": 1, "t0": 2.5, "t1": 4.5, "dur": 2.0, "f0": 210.0, "rms_db": -20.0, "over": False, "embed": mix(0.64, 0.77)},
+            {"index": 2, "t0": 5.0, "t1": 7.0, "dur": 2.0, "f0": 185.0, "rms_db": -20.0, "over": False, "embed": mix(0.99, 0.05)},
+            {"index": 3, "t0": 7.5, "t1": 9.5, "dur": 2.0, "f0": 190.0, "rms_db": -20.0, "over": False, "embed": mix(0.98, 0.05)},
+            {"index": 4, "t0": 10.0, "t1": 12.0, "dur": 2.0, "f0": 182.0, "rms_db": -20.0, "over": False, "embed": mix(0.99, 0.02)},
+            {"index": 5, "t0": 12.5, "t1": 14.5, "dur": 2.0, "f0": 260.0, "rms_db": -20.0, "over": False, "embed": mix(0.71, 0.71)},
+            {"index": 6, "t0": 15.0, "t1": 17.0, "dur": 2.0, "f0": 380.0, "rms_db": -20.0, "over": False, "embed": mix(0.0, 1.0)},
+            {"index": 7, "t0": 17.5, "t1": 19.5, "dur": 2.0, "f0": 390.0, "rms_db": -20.0, "over": False, "embed": mix(0.05, 0.99)},
+            {"index": 8, "t0": 20.0, "t1": 22.0, "dur": 2.0, "f0": 370.0, "rms_db": -20.0, "over": False, "embed": mix(0.05, 0.98)},
+            {"index": 9, "t0": 22.5, "t1": 24.5, "dur": 2.0, "f0": 395.0, "rms_db": -20.0, "over": False, "embed": mix(0.02, 0.99)},
+        ]
+        duet._assign_voices(lines, features)
+        self.assertEqual(
+            [line.get("voice") for line in lines],
+            ["v1", "v1", "v1", "v1", "v1", "both", "v2", "v2", "v2", "v2", "v2"],
+        )
+
+    def test_assign_voices_leaves_solo_song_untagged(self):
+        import numpy as np
+        from ktvibes import duet
+        rng = np.random.default_rng(0)
+        base = np.zeros(16, dtype=np.float32); base[0] = 1.0
+        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(8)]
+        features = []
+        for i in range(8):
+            v = base + rng.normal(0, 0.08, size=16).astype(np.float32)
+            v /= np.linalg.norm(v)
+            features.append({"index": i, "t0": i * 2.5, "t1": i * 2.5 + 2.0, "dur": 2.0, "f0": 220.0 + i * 5, "rms_db": -20.0, "over": False, "embed": v})
+        duet._assign_voices(lines, features)
+        self.assertTrue(all("voice" not in line for line in lines))
+
+    def test_env_flag_disables_detection(self):
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import duet
+        lines = [self._unit("Hello", 0.0, 2.0)]
+        with patch.dict("os.environ", {"KTVIBES_DUET": "off"}), patch.object(duet, "_load", side_effect=AssertionError("should not load model")):
+            duet.detect(lines, np.zeros(16000, dtype=np.float32), 16000)
+        self.assertNotIn("voice", lines[0])

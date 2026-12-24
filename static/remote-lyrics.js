@@ -13,7 +13,7 @@ function build(){
  lineEls=[];unitEls=[];shown=null;setY(0);
  if(!lines.length){const none=el('div',undefined,'lv-none');none.append(el('p','No lyrics'));if(state?.current)none.append(el('button','Find lyrics','lv-find'));list.replaceChildren(none);return;}  // remote.js opens the picker
  list.replaceChildren(...lines.map((line,i)=>{
-  const p=el('p',line.units?undefined:line.text||'♪');p.dir='auto';
+  const p=el('p',line.units?undefined:line.text||'♪');p.dir='auto';if(line.voice)p.dataset.voice=line.voice;
   unitEls[i]=(line.units||[]).map(([text])=>{const span=el('span',text,'w');p.append(span);return span;});
   lineEls[i]=p;return p;
  }));
@@ -78,7 +78,7 @@ list.addEventListener('click',e=>{
 
 export function openLyrics(sender){
  send=sender;if(!view.hidden)return;
- view.hidden=false;document.body.classList.add('lyrics-open');history.pushState({lyrics:true},'');
+ view.hidden=false;view.dataset.duet=state?.duet_mode||'auto';document.body.classList.add('lyrics-open');history.pushState({lyrics:true},'');
  song=null;second=-1;header();load();shown=null;manual=0;cancelAnimationFrame(frame);tick();
 }
 export function closeLyrics(fromHistory){
@@ -87,7 +87,7 @@ export function closeLyrics(fromHistory){
  if(!fromHistory&&history.state?.lyrics)history.back();
 }
 export function lyricsState(next){
- const seeked=state&&next.seek_id!==state.seek_id;state=next;
+ const seeked=state&&next.seek_id!==state.seek_id;state=next;view.dataset.duet=state?.duet_mode||'auto';
  if(view.hidden)return;
  header();load();if(seeked)manual=0,shown=null;
 }
