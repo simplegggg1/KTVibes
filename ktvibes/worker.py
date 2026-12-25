@@ -55,14 +55,70 @@ def add_guides(lines: list[dict]) -> list[dict]:
     """Every pronunciation guide; each writes only its own unit slots, so cached lines can be redone."""
     return lyrics.add_kana(lyrics.add_jyutping(guides.add_hangul(lyrics.add_korean_romanization(lyrics.add_pinyin(lyrics.add_romaji(lines))))))
 
-def save_timed(folder: Path, key: str, aligned: bool, lines: list[dict]):
+def save_timed(folder: Path, key: str, aligned: bool, lines: list[dict], voices_edited: bool = False):
+    payload = {"key": key, "aligned": aligned, "guides": GUIDES_VERSION, "lines": lines}
+    if voices_edited:
+        payload["voices_edited"] = True
     temporary = folder / "timed.tmp"
-    temporary.write_text(json.dumps({"key": key, "aligned": aligned, "guides": GUIDES_VERSION, "lines": lines}, ensure_ascii=False), encoding="utf-8")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     temporary.replace(folder / "timed.json")
+
+def _apply_saved_voices(target_lines: list[dict], saved_lines: list[dict]):
+    for line, saved in zip(target_lines, saved_lines):
+        voice = saved.get("voice")
+        if voice and line.get("text"):
+            line["voice"] = voice
+        else:
+            line.pop("voice", None)
+
+def load_timed_for_edit(folder: Path) -> dict:
+    """Return timed.json matching the song's current lyrics.lrc, building it first if stale or missing."""
+    lrc_path = folder / "lyrics.lrc"
+    if not lrc_path.is_file():
+        raise FileNotFoundError("This song has no synced lyrics yet")
+    raw = lrc_path.read_text(encoding="utf-8")
+    parsed = lyrics.parse_lrc(raw)
+    if not parsed:
+        raise FileNotFoundError("This song has no synced lyrics yet")
+    sha = hashlib.sha256(raw.encode()).hexdigest()
+    timed_path = folder / "timed.json"
+    if timed_path.is_file():
+        try:
+            cached = json.loads(timed_path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and isinstance(cached.get("lines"), list) and str(cached.get("key", "")).partition(":")[2] == sha:
+                return cached
+        except (OSError, ValueError):
+            pass
+    vocals = stems.path(folder, "vocals")
+    if vocals is None:
+        raise FileNotFoundError("Vocals stem is not ready")
+    timed_lyrics(folder, raw, vocals, parsed)
+    return json.loads(timed_path.read_text(encoding="utf-8"))
+
+def redetect_voices(folder: Path, lines: list[dict]) -> list[dict]:
+    """Re-run automatic duet detection on a copy of `lines` without modifying timed.json."""
+    vocals = stems.path(folder, "vocals")
+    if vocals is None:
+        raise FileNotFoundError("Vocals stem is not ready")
+    fresh = [dict(line) for line in lines]
+    for line in fresh:
+        line.pop("voice", None)
+    lrc_path = folder / "lyrics.lrc"
+    if lrc_path.is_file():
+        parsed = lyrics.parse_lrc(lrc_path.read_text(encoding="utf-8"))
+        if len(parsed) == len(fresh) and any(p.get("voice") for p in parsed):
+            for line, src in zip(fresh, parsed):
+                if src.get("voice") and line.get("text"):
+                    line["voice"] = src["voice"]
+    samples, rate = sf.read(vocals, dtype="float32")
+    duet.detect(fresh, samples, rate)
+    return fresh
 
 def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], progress=None) -> list[dict]:
     """Word timing and guides for these lyrics, reused from timed.json when the LRC text is unchanged."""
-    key = f"{TIMING_VERSION}:{hashlib.sha256(raw.encode()).hexdigest()}"
+    sha = hashlib.sha256(raw.encode()).hexdigest()
+    key = f"{TIMING_VERSION}:{sha}"
+    cached = None
     try:
         cached = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
         # Energy-only timing (the aligner failed) is retried once per run, not on every play.
@@ -76,7 +132,7 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
             # Failing that (say, a read-only cache) still leaves the timing, which is the slow part.
             try:
                 add_guides(lines_cached)
-                save_timed(folder, key, cached.get("aligned", True), lines_cached)
+                save_timed(folder, key, cached.get("aligned", True), lines_cached, voices_edited=bool(cached.get("voices_edited")))
             except Exception:
                 log.exception("Could not refresh the guides for %s", folder.name)
         return lines_cached
@@ -95,12 +151,22 @@ def timed_lyrics(folder: Path, raw: str, samples_path: Path, lines: list[dict], 
         log.exception("Forced alignment unavailable for %s", folder.name)
         aligned = False
     lyrics.time_units(lines, energy)
-    try:
-        duet.detect(lines, samples, rate)
-    except Exception:
-        log.exception("Duet detection unavailable for %s", folder.name)
+    voices_edited = bool(
+        isinstance(cached, dict)
+        and cached.get("voices_edited")
+        and str(cached.get("key", "")).partition(":")[2] == sha
+        and isinstance(cached.get("lines"), list)
+        and len(cached["lines"]) == len(lines)
+    )
+    if voices_edited:
+        _apply_saved_voices(lines, cached["lines"])
+    else:
+        try:
+            duet.detect(lines, samples, rate)
+        except Exception:
+            log.exception("Duet detection unavailable for %s", folder.name)
     lines = add_guides(lines)
-    save_timed(folder, key, aligned, lines)
+    save_timed(folder, key, aligned, lines, voices_edited=voices_edited)
     return lines
 
 class Removed(Exception):

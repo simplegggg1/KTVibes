@@ -1342,3 +1342,41 @@ class DuetDetectionTests(unittest.TestCase):
         with patch.dict("os.environ", {"KTVIBES_DUET": "off"}), patch.object(duet, "_load", side_effect=AssertionError("should not load model")):
             duet.detect(lines, np.zeros(16000, dtype=np.float32), 16000)
         self.assertNotIn("voice", lines[0])
+
+    def test_timed_lyrics_preserves_custom_voices_across_timing_version_bump(self):
+        import hashlib
+        import json
+        import numpy as np
+        from unittest.mock import patch
+        from ktvibes import worker
+
+        raw = "[00:01.00] First\n[00:03.00] Second\n"
+        sha = hashlib.sha256(raw.encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            old_lines = [
+                {"t": 1.0, "text": "First", "units": [["First", 1.0, 2.0]], "voice": "v2"},
+                {"t": 3.0, "text": "Second", "units": [["Second", 3.0, 4.0]]},
+            ]
+            worker.save_timed(folder, f"{worker.TIMING_VERSION - 1}:{sha}", True, old_lines, voices_edited=True)
+            fresh_lines = [{"t": 1.0, "text": "First"}, {"t": 3.0, "text": "Second"}]
+
+            with patch.object(worker.sf, "read", return_value=(np.zeros(80000, dtype=np.float32), 16000)), \
+                 patch.object(worker.align, "align"), \
+                 patch.object(worker.duet, "detect", side_effect=AssertionError("should preserve edited voices")):
+                out = worker.timed_lyrics(folder, raw, folder / "vocals.opus", fresh_lines)
+
+            self.assertEqual([ln.get("voice") for ln in out], ["v2", None])
+            persisted = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
+            self.assertTrue(persisted["voices_edited"])
+
+            # Different LRC text must not reuse previous custom voices.
+            other_raw = "[00:01.00] Different\n[00:03.00] Words\n"
+            other_lines = [{"t": 1.0, "text": "Different"}, {"t": 3.0, "text": "Words"}]
+            with patch.object(worker.sf, "read", return_value=(np.zeros(80000, dtype=np.float32), 16000)), \
+                 patch.object(worker.align, "align"), \
+                 patch.object(worker.duet, "detect") as detect_mock:
+                worker.timed_lyrics(folder, other_raw, folder / "vocals.opus", other_lines)
+            detect_mock.assert_called_once()
+            persisted_other = json.loads((folder / "timed.json").read_text(encoding="utf-8"))
+            self.assertNotIn("voices_edited", persisted_other)
