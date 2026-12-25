@@ -367,6 +367,18 @@ def _extract_features(lines: list[dict], samples: np.ndarray, rate: int) -> list
         f0, rms_db = _estimate_f0_and_rms(seg, SR)
         if rms_db <= -55.0:
             continue
+        # Stereo side/mid energy ratio (0 for mono) catches wide/panned overlapping vocals.
+        if samples.ndim == 2 and samples.shape[1] >= 2:
+            a_s, b_s = max(0, int(round(t0 * rate))), min(len(samples), int(round(t1 * rate)))
+            if b_s > a_s:
+                st = samples[a_s:b_s]
+                mid = 0.5 * (st[:, 0] + st[:, 1])
+                side = 0.5 * (st[:, 0] - st[:, 1])
+                side_mid = float(np.mean(side ** 2) / (np.mean(mid ** 2) + 1e-9))
+            else:
+                side_mid = 0.0
+        else:
+            side_mid = 0.0
         trimmed = _trim_silence(seg)
         if len(trimmed) < int(0.3 * SR):
             trimmed = seg
@@ -400,6 +412,7 @@ def _extract_features(lines: list[dict], samples: np.ndarray, rate: int) -> list
             "dur": dur,
             "f0": f0,
             "rms_db": rms_db,
+            "side_mid": side_mid,
             "over": line.get("over") is not None,
         })
 
@@ -420,18 +433,19 @@ def _extract_features(lines: list[dict], samples: np.ndarray, rate: int) -> list
 
 
 def _assign_voices(lines: list[dict], features: list[dict]) -> list[dict]:
-    """Cluster per-line embeddings into v1 (lower pitch), v2 (higher pitch), and both; leave solo songs untagged."""
+    """Cluster per-line embeddings into v1 (first singer, Blue), v2 (second, Pink), and both (Green)."""
     fit = [f for f in features if f["dur"] >= 1.0 and not f["over"] and f["rms_db"] > -50.0]
     if len(fit) < 6:
         return lines
 
     E_fit = np.stack([f["embed"] for f in fit], axis=0)
     labels, centers = _spherical_kmeans(E_fit, k=2)
-    f0_0 = [fit[i]["f0"] for i in range(len(fit)) if labels[i] == 0 and fit[i]["f0"] > 0]
-    f0_1 = [fit[i]["f0"] for i in range(len(fit)) if labels[i] == 1 and fit[i]["f0"] > 0]
-    med_0 = float(np.median(f0_0)) if f0_0 else 0.0
-    med_1 = float(np.median(f0_1)) if f0_1 else 0.0
-    if med_0 > med_1 > 0:
+    # Order v1 = singer who enters first (matching karaoke convention: Singer 1 = Blue, Singer 2 = Pink).
+    t_0 = sorted(fit[i]["t0"] for i in range(len(fit)) if labels[i] == 0)[:3]
+    t_1 = sorted(fit[i]["t0"] for i in range(len(fit)) if labels[i] == 1)[:3]
+    first_0 = float(np.median(t_0)) if t_0 else float("inf")
+    first_1 = float(np.median(t_1)) if t_1 else float("inf")
+    if first_0 > first_1:
         labels = 1 - labels
         centers = centers[::-1]
 
@@ -461,10 +475,41 @@ def _assign_voices(lines: list[dict], features: list[dict]) -> list[dict]:
     sims = E_all @ pure_centers.T
     margins = sims[:, 1] - sims[:, 0]
     best = np.maximum(sims[:, 0], sims[:, 1])
-    voices = [
-        "both" if abs(margins[i]) < BOTH_MARGIN and best[i] >= BOTH_MIN_SIM else ("v2" if margins[i] > 0 else "v1")
-        for i in range(len(features))
-    ]
+
+    # Per-singer solo baselines (top half highest-margin lines) catch harmonies where one singer leads louder.
+    solo_stats = {}
+    for j, sign in ((0, -1.0), (1, 1.0)):
+        idx_j = [i for i in range(len(features)) if (margins[i] < 0 if j == 0 else margins[i] > 0) and not features[i]["over"] and features[i]["dur"] >= 1.0]
+        if idx_j:
+            idx_j.sort(key=lambda i: sign * margins[i], reverse=True)
+            top = idx_j[: max(2, len(idx_j) // 2)]
+            other = 1 - j
+            solo_stats[j] = (
+                float(np.median([sims[i, other] for i in top])),
+                float(np.median([features[i]["rms_db"] for i in top])),
+                float(np.median([features[i].get("side_mid", 0.0) for i in top])),
+            )
+
+    voices = []
+    for i, f in enumerate(features):
+        primary = 1 if margins[i] > 0 else 0
+        other = 1 - primary
+        s_other = float(sims[i, other])
+        sm = float(f.get("side_mid", 0.0))
+        rms = float(f["rms_db"])
+        balanced_both = abs(margins[i]) < BOTH_MARGIN and best[i] >= BOTH_MIN_SIM
+        ensemble_both = False
+        wide_overlap = False
+        if primary in solo_stats:
+            other_med, rms_med, sm_med = solo_stats[primary]
+            ensemble_both = s_other >= max(0.18, other_med + 0.11) and (
+                rms >= rms_med + 1.8 or sm >= max(0.025, sm_med * 1.6)
+            )
+            wide_overlap = sm >= max(0.12, sm_med * 3.0) and rms >= rms_med - 2.0
+        if balanced_both or ensemble_both or wide_overlap:
+            voices.append("both")
+        else:
+            voices.append("v2" if primary == 1 else "v1")
 
     # Smooth isolated low-margin outliers sandwiched between confident identical neighbors.
     smoothed = list(voices)

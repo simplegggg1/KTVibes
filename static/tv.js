@@ -269,7 +269,7 @@ function placeLyrics(list){
  slots=[];wipes=[];let slot=0;lyrics.forEach((line,i)=>{if(breakAfter(i-1))slot=0;slots[i]=slot;slot^=1;});
  const readings=(latin,hangul,jyutping,kana)=>{const rt=el('rt');rt.append(el('span',latin||'','latin'),el('span',jyutping||'','jyutping'),el('span',hangul||'','hangul'),el('span',kana||'','kana'));return rt;};
  lyrics.forEach((line,i)=>{
-  const p=el('p',line.units?undefined:line.text||'♪','lyric'),units=line.units||[],rts=[];p.dir='auto';p.dataset.slot=slots[i];if(line.voice)p.dataset.voice=line.voice;if(line.continues)p.dataset.continues='1';
+  const p=el('p',line.units?undefined:line.text||'♪','lyric'),units=line.units||[],rts=[];p.dir='auto';p.dataset.slot=slots[i];if(line.voice)p.dataset.voice=line.voice;
   for(let n=0;n<units.length;n++){
    const [text,from,,latin,hangul,jyutping,kana,group]=units[n];
    // A kanji word's kana (unit[7] names its group) is one ruby over all its units, and wipes over the whole word.

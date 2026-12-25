@@ -1289,31 +1289,35 @@ class DuetDetectionTests(unittest.TestCase):
     def test_assign_voices_separates_duet_smooths_outlier_and_marks_both(self):
         import numpy as np
         from ktvibes import duet
-        e_low = np.zeros(16, dtype=np.float32); e_low[0] = 1.0
-        e_high = np.zeros(16, dtype=np.float32); e_high[1] = 1.0
+        e_first = np.zeros(16, dtype=np.float32); e_first[0] = 1.0
+        e_second = np.zeros(16, dtype=np.float32); e_second[1] = 1.0
         def mix(a, b):
-            v = a * e_low + b * e_high
+            v = a * e_first + b * e_second
             return v / np.linalg.norm(v)
 
-        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(11)]
-        # 5 low (with index 1 tilted slightly high as a low-margin outlier sandwiched between confident low lines),
-        # 1 midpoint ("both"), 4 high, 1 short unvoiced line inheriting nearest singer (index 10).
+        lines = [self._unit(f"L{i}", i * 2.5, i * 2.5 + 2.0) for i in range(13)]
+        # First singer enters higher-pitched (e.g. young boy in A Million Dreams) and must still be v1 (Blue).
+        # Index 1: low-margin outlier smoothed to v1; index 5: balanced midpoint ("both");
+        # index 10: louder lead+harmony cue ("both"); index 11: wide stereo overlap ("both");
+        # index 12: short unvoiced line inheriting nearest singer (index 11).
         features = [
-            {"index": 0, "t0": 0.0, "t1": 2.0, "dur": 2.0, "f0": 180.0, "rms_db": -20.0, "over": False, "embed": mix(1.0, 0.0)},
-            {"index": 1, "t0": 2.5, "t1": 4.5, "dur": 2.0, "f0": 210.0, "rms_db": -20.0, "over": False, "embed": mix(0.64, 0.77)},
-            {"index": 2, "t0": 5.0, "t1": 7.0, "dur": 2.0, "f0": 185.0, "rms_db": -20.0, "over": False, "embed": mix(0.99, 0.05)},
-            {"index": 3, "t0": 7.5, "t1": 9.5, "dur": 2.0, "f0": 190.0, "rms_db": -20.0, "over": False, "embed": mix(0.98, 0.05)},
-            {"index": 4, "t0": 10.0, "t1": 12.0, "dur": 2.0, "f0": 182.0, "rms_db": -20.0, "over": False, "embed": mix(0.99, 0.02)},
-            {"index": 5, "t0": 12.5, "t1": 14.5, "dur": 2.0, "f0": 260.0, "rms_db": -20.0, "over": False, "embed": mix(0.71, 0.71)},
-            {"index": 6, "t0": 15.0, "t1": 17.0, "dur": 2.0, "f0": 380.0, "rms_db": -20.0, "over": False, "embed": mix(0.0, 1.0)},
-            {"index": 7, "t0": 17.5, "t1": 19.5, "dur": 2.0, "f0": 390.0, "rms_db": -20.0, "over": False, "embed": mix(0.05, 0.99)},
-            {"index": 8, "t0": 20.0, "t1": 22.0, "dur": 2.0, "f0": 370.0, "rms_db": -20.0, "over": False, "embed": mix(0.05, 0.98)},
-            {"index": 9, "t0": 22.5, "t1": 24.5, "dur": 2.0, "f0": 395.0, "rms_db": -20.0, "over": False, "embed": mix(0.02, 0.99)},
+            {"index": 0, "t0": 0.0, "t1": 2.0, "dur": 2.0, "f0": 380.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(1.0, 0.0)},
+            {"index": 1, "t0": 2.5, "t1": 4.5, "dur": 2.0, "f0": 360.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.64, 0.77)},
+            {"index": 2, "t0": 5.0, "t1": 7.0, "dur": 2.0, "f0": 390.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.99, 0.05)},
+            {"index": 3, "t0": 7.5, "t1": 9.5, "dur": 2.0, "f0": 370.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.98, 0.05)},
+            {"index": 4, "t0": 10.0, "t1": 12.0, "dur": 2.0, "f0": 395.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.99, 0.02)},
+            {"index": 5, "t0": 12.5, "t1": 14.5, "dur": 2.0, "f0": 260.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.71, 0.71)},
+            {"index": 6, "t0": 15.0, "t1": 17.0, "dur": 2.0, "f0": 180.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.0, 1.0)},
+            {"index": 7, "t0": 17.5, "t1": 19.5, "dur": 2.0, "f0": 190.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.05, 0.99)},
+            {"index": 8, "t0": 20.0, "t1": 22.0, "dur": 2.0, "f0": 185.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.05, 0.98)},
+            {"index": 9, "t0": 22.5, "t1": 24.5, "dur": 2.0, "f0": 195.0, "rms_db": -20.0, "side_mid": 0.015, "over": False, "embed": mix(0.02, 0.99)},
+            {"index": 10, "t0": 25.0, "t1": 27.0, "dur": 2.0, "f0": 200.0, "rms_db": -16.0, "side_mid": 0.032, "over": False, "embed": mix(0.32, 0.95)},
+            {"index": 11, "t0": 27.5, "t1": 29.5, "dur": 2.0, "f0": 210.0, "rms_db": -19.0, "side_mid": 0.280, "over": False, "embed": mix(0.05, 0.99)},
         ]
         duet._assign_voices(lines, features)
         self.assertEqual(
             [line.get("voice") for line in lines],
-            ["v1", "v1", "v1", "v1", "v1", "both", "v2", "v2", "v2", "v2", "v2"],
+            ["v1", "v1", "v1", "v1", "v1", "both", "v2", "v2", "v2", "v2", "both", "both", "both"],
         )
 
     def test_assign_voices_leaves_solo_song_untagged(self):
